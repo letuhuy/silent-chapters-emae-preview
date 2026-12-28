@@ -1,0 +1,83 @@
+name: Deploy EMAE preview
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emae-preview-pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: letuhuy/Novel-background-music
+          ref: emae-v1-narrative
+          persist-credentials: false
+      - name: Identify source revision
+        run: git rev-parse HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Isolate preview storage and default to EMAE
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('src/utils/storage.ts')
+          s = p.read_text()
+          for key in ('sessions', 'ratings', 'imports', 'last_book'):
+              old = f"'silent_chapters_{key}_v1'"
+              assert s.count(old) == 1, old
+              s = s.replace(old, f"'silent_chapters_preview_{key}_v1'")
+          p.write_text(s)
+          p = Path('src/config/presets.ts')
+          s = p.read_text()
+          old = "compositionEngine: 'classic',"
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, "compositionEngine: 'emae-v1',"))
+          p = Path('vite.config.ts')
+          s = p.read_text()
+          p.write_text(s.replace("name: 'Silent Chapters',", "name: 'Silent Chapters EMAE Preview',").replace("short_name: 'SilentChp',", "short_name: 'EMAE Preview',"))
+          PY
+      - run: bun install --frozen-lockfile
+      - run: bun run scripts/test_research.ts
+      - run: bun run scripts/test_emae_v1.ts
+      - run: bun run lint
+      - run: bun run build
+        env:
+          GITHUB_PAGES_BASE: /silent-chapters-emae-preview/
+      - name: Check static output and base path
+        run: |
+          test -f dist/index.html
+          test -f dist/library/catalog.json
+          test -f dist/manifest.webmanifest
+          test -f dist/samples/salamander/manifest.json
+          test -d dist/src/assets/images
+          grep -q '/silent-chapters-emae-preview/' dist/index.html
+          git rev-parse HEAD > dist/source-revision.txt
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        uses: actions/deploy-pages@v4
+        id: deployment
